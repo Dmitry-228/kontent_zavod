@@ -5,6 +5,10 @@
 
 from typing import Dict, List
 from html import escape
+from pathlib import Path
+from datetime import datetime
+import hashlib
+import json
 from openai_client import OpenAIClient
 
 
@@ -273,3 +277,59 @@ class PromptGenerator:
         )
 
         return [head, video_msg, audio_msg, desc_msg]
+
+    def save_prompts_as_json_files(self, prompts: Dict[str, str], theme: str, output_dir: Path | None = None) -> List[Path]:
+        """
+        Сохраняет каждый промт в отдельный JSON-файл в каталоге output_dir (по умолчанию generated_prompts).
+        Возвращает список путей к сохранённым файлам.
+        """
+        base_dir = output_dir or (Path(__file__).resolve().parent / "generated_prompts")
+        base_dir.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        theme_hash = hashlib.sha1(theme.encode("utf-8")).hexdigest()[:8]
+
+        saved_paths: List[Path] = []
+        for kind in ("video", "audio", "description"):
+            content_text = prompts.get(kind, "")
+            data = {
+                "theme": theme,
+                "type": kind,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "content": content_text,
+            }
+            filename = f"{timestamp}_{theme_hash}_{kind}.json"
+            path = base_dir / filename
+            with path.open("w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            saved_paths.append(path)
+
+        return saved_paths
+
+    def save_prompts_as_single_json(self, prompts: Dict[str, str], theme: str, output_dir: Path | None = None) -> Path:
+        """
+        Сохраняет все три промта (video, audio, description) в один JSON-файл.
+        Возвращает путь к сохранённому файлу.
+        """
+        base_dir = output_dir or (Path(__file__).resolve().parent / "generated_prompts")
+        base_dir.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        theme_hash = hashlib.sha1(theme.encode("utf-8")).hexdigest()[:8]
+
+        bundle = {
+            "theme": theme,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "id": f"{timestamp}-{theme_hash}",
+            "prompts": {
+                "video": prompts.get("video", ""),
+                "audio": prompts.get("audio", ""),
+                "description": prompts.get("description", ""),
+            },
+        }
+
+        filename = f"{timestamp}_{theme_hash}.json"
+        path = base_dir / filename
+        with path.open("w", encoding="utf-8") as f:
+            json.dump(bundle, f, ensure_ascii=False, indent=2)
+        return path

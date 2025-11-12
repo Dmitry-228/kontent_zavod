@@ -132,6 +132,9 @@ async def process_theme(message: Message, state: FSMContext):
         # Генерируем все промты
         prompts = prompt_gen.generate_all_prompts(theme)
 
+        # Сохраняем все промты в один JSON-файл
+        saved_bundle_path = prompt_gen.save_prompts_as_single_json(prompts, theme)
+
         # Отправляем каждый промт отдельным сообщением: заголовок -> видео -> аудио -> описание
         messages_list = prompt_gen.format_prompts_separate_messages(prompts, theme)
 
@@ -151,6 +154,8 @@ async def process_theme(message: Message, state: FSMContext):
             "🎉 <b>Готово!</b>\n\n"
             "Промты успешно сгенерированы.\n"
             "Ты можешь скопировать их и использовать в своих нейросетях.\n\n"
+            "💾 Также я сохранил все промты в один JSON-файл:\n"
+            f"<code>generated_prompts/{saved_bundle_path.name}</code>\n\n"
             "💡 Хочешь создать промты для другого видео?\n"
             "Просто отправь новую тему или используй /start",
             parse_mode="HTML"
