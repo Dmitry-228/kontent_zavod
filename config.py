@@ -1,0 +1,41 @@
+import os
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
+
+class Config:
+    """Configuration class for API keys and settings"""
+
+    # Telegram Bot Configuration
+    TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
+
+    # OpenRouter Configuration (основной)
+    OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY')
+    OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'anthropic/claude-3.5-sonnet')
+    OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
+
+    # OpenAI Configuration (опционально)
+    OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
+    OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-3.5-turbo')
+
+    # HeyGen Configuration
+    HEYGEN_API_KEY = os.getenv('HEYGEN_API_KEY')
+    HEYGEN_BASE_URL = os.getenv('HEYGEN_BASE_URL', 'https://api.heygen.com/v1')
+
+    @staticmethod
+    def validate():
+        """Validate that all required API keys are present"""
+        if not Config.TELEGRAM_BOT_TOKEN:
+            raise ValueError("TELEGRAM_BOT_TOKEN is not set in environment variables")
+        if not Config.OPENROUTER_API_KEY:
+            raise ValueError("OPENROUTER_API_KEY is not set in environment variables")
+        return True
+
+    @staticmethod
+    def validate_full():
+        """Validate all API keys including optional ones"""
+        Config.validate()
+        if not Config.HEYGEN_API_KEY:
+            raise ValueError("HEYGEN_API_KEY is not set in environment variables")
+        return True
