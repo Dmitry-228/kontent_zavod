@@ -129,4 +129,43 @@ class PostWriter:
         # default: chatgpt
         return cls(model=Config.OPENROUTER_CHATGPT_MODEL)
 
+    @staticmethod
+    def generate_post_text_with_fallback(theme: str, prompts: Dict[str, str], preferred_key: str) -> tuple[str, str]:
+        """
+        Пытается сгенерировать пост, используя предпочитаемую модель,
+        при ошибках провайдера (403 регион, invalid model id и т.п.) падает на следующий вариант.
+        Возвращает (post_text, used_model_key).
+        """
+        preferred_key = (preferred_key or "chatgpt").lower()
+        fallback_order = {
+            "grok": ["grok", "deepseek", "chatgpt"],
+            "deepseek": ["deepseek", "chatgpt", "grok"],
+            "chatgpt": ["chatgpt", "deepseek", "grok"],
+        }
+        order = fallback_order.get(preferred_key, ["chatgpt", "deepseek", "grok"])
+
+        last_exc: Exception | None = None
+        for key in order:
+            try:
+                writer = PostWriter.for_model_key(key)
+                text = writer.generate_post_text(theme, prompts)
+                return text, key
+            except Exception as e:
+                emsg = str(e).lower()
+                # Пропускаем типичные ошибки поставщиков/регионов/невалидных моделей
+                provider_issue = any(s in emsg for s in [
+                    "not a valid model id",
+                    "not available in your region",
+                    "provider returned error",
+                    "403",
+                    "400",
+                ])
+                if provider_issue:
+                    last_exc = e
+                    continue
+                # Иные ошибки — пробрасываем
+                raise
+        # Все варианты исчерпаны
+        raise RuntimeError(f"All providers failed. Last error: {last_exc}")
+
 

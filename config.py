@@ -18,7 +18,7 @@ class Config:
     OPENROUTER_CHATGPT_MODEL = os.getenv('OPENROUTER_CHATGPT_MODEL', 'openai/gpt-4o-mini')
     # Additional text generation models
     OPENROUTER_DEEPSEEK_MODEL = os.getenv('OPENROUTER_DEEPSEEK_MODEL', 'deepseek/deepseek-chat')
-    OPENROUTER_GROK_MODEL = os.getenv('OPENROUTER_GROK_MODEL', 'xai/grok-2')
+    OPENROUTER_GROK_MODEL = os.getenv('OPENROUTER_GROK_MODEL', 'x-ai/grok-4')
 
     # OpenAI Configuration (опционально)
     OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
