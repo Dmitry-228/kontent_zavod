@@ -14,9 +14,9 @@ except Exception:
 class ElevenLabsClient:
     """Client for ElevenLabs Text-to-Speech"""
 
-    def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
+    def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or Config.ELEVENLABS_API_KEY
-        self.base_url = (base_url or Config.ELEVENLABS_BASE_URL or "https://api.elevenlabs.io").rstrip("/")
+        self.base_url = Config.ELEVENLABS_BASE_URL.rstrip("/")
         if not self.api_key:
             raise ValueError("ElevenLabs API key is required")
 
