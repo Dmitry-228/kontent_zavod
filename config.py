@@ -27,6 +27,23 @@ class Config:
     # HeyGen Configuration
     HEYGEN_API_KEY = os.getenv('HEYGEN_API_KEY')
     HEYGEN_BASE_URL = os.getenv('HEYGEN_BASE_URL', 'https://api.heygen.com/v1')
+    # Optional endpoint overrides (can be full URLs or relative paths)
+    HEYGEN_CREATE_URL = os.getenv('HEYGEN_CREATE_URL')  # e.g., https://api.heygen.com/v2/videos
+    HEYGEN_STATUS_URL = os.getenv('HEYGEN_STATUS_URL')  # e.g., https://api.heygen.com/v2/videos/{video_id}
+    HEYGEN_AVATARS_URL = os.getenv('HEYGEN_AVATARS_URL')  # e.g., /v2/avatars
+    HEYGEN_VOICES_URL = os.getenv('HEYGEN_VOICES_URL')    # e.g., /v2/voices
+    # Template-based generation (V2)
+    HEYGEN_TEMPLATE_ID = os.getenv('HEYGEN_TEMPLATE_ID')
+    HEYGEN_TEMPLATE_VAR = os.getenv('HEYGEN_TEMPLATE_VAR')  # preferred text variable to fill (optional)
+    HEYGEN_TEMPLATE_CAPTION = os.getenv('HEYGEN_TEMPLATE_CAPTION', 'false').lower() == 'true'
+
+    # ElevenLabs Configuration (TTS)
+    ELEVENLABS_API_KEY = os.getenv('ELEVENLABS_API_KEY')
+    ELEVENLABS_BASE_URL = os.getenv('ELEVENLABS_BASE_URL', 'https://api.elevenlabs.io')
+    ELEVENLABS_VOICE_ID = os.getenv('ELEVENLABS_VOICE_ID')  # e.g., 21m00Tcm4TlvDq8ikWAM
+    ELEVENLABS_MODEL_ID = os.getenv('ELEVENLABS_MODEL_ID', 'eleven_multilingual_v2')
+    ELEVENLABS_STABILITY = os.getenv('ELEVENLABS_STABILITY')  # optional float as string
+    ELEVENLABS_SIMILARITY = os.getenv('ELEVENLABS_SIMILARITY')  # optional float as string
 
     @staticmethod
     def validate():

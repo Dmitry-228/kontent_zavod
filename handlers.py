@@ -13,6 +13,11 @@ from html import escape
 from post_writer import PostWriter
 from pathlib import Path
 import json
+import asyncio
+import re
+from config import Config
+from heygen_client import HeyGenClient
+from elevenlabs_client import ElevenLabsClient
 
 # Создаем роутер для обработчиков
 router = Router()
@@ -31,6 +36,10 @@ class PostStates(StatesGroup):
     """Состояния генерации поста через меню"""
     waiting_for_bundle = State()  # Ожидание JSON-бандла для поста
 
+
+class HeyGenStates(StatesGroup):
+    """Состояния для выбора JSON-бандла под HeyGen"""
+    choosing_bundle = State()
 
 @router.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
@@ -57,8 +66,9 @@ async def cmd_start(message: Message, state: FSMContext):
     kb.button(text="🎬 Промты", callback_data="menu:prompts")
     kb.button(text="✍️ Пост", callback_data="menu:post")
     kb.button(text="📦 Пост из последнего", callback_data="menu:post_latest")
+    kb.button(text="🎭 HeyGen видео", callback_data="menu:heygen")
     kb.button(text="❓ Помощь", callback_data="menu:help")
-    kb.adjust(2, 2)
+    kb.adjust(2, 2, 1)
 
     await message.answer(welcome_text, parse_mode="HTML", reply_markup=kb.as_markup())
     await state.set_state(ContentStates.waiting_for_theme)
@@ -101,8 +111,10 @@ async def cmd_menu(message: Message):
     kb.button(text="🎬 Промты", callback_data="menu:prompts")
     kb.button(text="✍️ Пост", callback_data="menu:post")
     kb.button(text="📦 Пост из последнего", callback_data="menu:post_latest")
+    kb.button(text="🎭 HeyGen видео", callback_data="menu:heygen")
+    kb.button(text="🔊 Озвучка", callback_data="menu:tts")
     kb.button(text="❓ Помощь", callback_data="menu:help")
-    kb.adjust(2, 2)
+    kb.adjust(2, 2, 1, 1)
     await message.answer("📋 <b>Меню</b>", parse_mode="HTML", reply_markup=kb.as_markup())
 
 
@@ -115,6 +127,23 @@ def build_model_menu() -> InlineKeyboardBuilder:
     kb.adjust(3, 1)
     return kb
 
+
+def build_heygen_menu() -> InlineKeyboardBuilder:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="▶️ Из последнего JSON", callback_data="heygen:latest")
+    kb.button(text="📂 Выбрать JSON", callback_data="heygen:choose")
+    kb.button(text="🧩 Список шаблонов", callback_data="heygen:templates")
+    kb.button(text="⬅️ Назад", callback_data="menu:back")
+    kb.adjust(1, 1, 1)
+    return kb
+
+def build_tts_menu() -> InlineKeyboardBuilder:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="▶️ Из последнего JSON", callback_data="tts:latest")
+    kb.button(text="📂 Выбрать JSON", callback_data="tts:choose")
+    kb.button(text="⬅️ Назад", callback_data="menu:back")
+    kb.adjust(1, 1, 1)
+    return kb
 
 @router.callback_query(F.data == "menu:help")
 async def on_menu_help(cb: CallbackQuery):
@@ -132,6 +161,25 @@ async def on_menu_prompts(cb: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "menu:post")
 async def on_menu_post(cb: CallbackQuery):
     await cb.message.answer("Выбери модель для генерации поста:", reply_markup=build_model_menu().as_markup())
+    await cb.answer()
+
+
+@router.callback_query(F.data == "menu:heygen")
+async def on_menu_heygen(cb: CallbackQuery):
+    await cb.message.answer(
+        "🎭 <b>HeyGen: генерация видео</b>\nВыбери действие:",
+        parse_mode="HTML",
+        reply_markup=build_heygen_menu().as_markup()
+    )
+    await cb.answer()
+
+@router.callback_query(F.data == "menu:tts")
+async def on_menu_tts(cb: CallbackQuery):
+    await cb.message.answer(
+        "🔊 <b>Озвучка (ElevenLabs)</b>\nВыбери действие:",
+        parse_mode="HTML",
+        reply_markup=build_tts_menu().as_markup()
+    )
     await cb.answer()
 
 
@@ -182,6 +230,265 @@ async def on_menu_post_latest(cb: CallbackQuery):
         )
     await cb.answer()
 
+@router.callback_query(F.data == "heygen:templates")
+async def on_heygen_templates(cb: CallbackQuery):
+    if not Config.HEYGEN_API_KEY:
+        await cb.message.answer("⚠️ HeyGen не настроен. Укажи HEYGEN_API_KEY в .env", parse_mode="HTML")
+        await cb.answer()
+        return
+    try:
+        client = HeyGenClient()
+        data = await asyncio.to_thread(client.list_templates)
+        templates = ((data or {}).get("data") or {}).get("templates", []) or []
+        if not templates:
+            await cb.message.answer("ℹ️ Шаблоны не найдены в аккаунте.", parse_mode="HTML")
+            await cb.answer()
+            return
+        # Покажем до 10
+        lines = ["🧩 <b>Шаблоны HeyGen (V2)</b>"]
+        for t in templates[:10]:
+            name = str(t.get("name") or "Без названия")
+            tid = str(t.get("template_id") or "")
+            lines.append(f"• {name}\n   id: <code>{tid}</code>")
+        lines.append(
+            "\nДобавь <code>HEYGEN_TEMPLATE_ID</code> в .env и перезапусти бота.\n"
+            "Документация: https://docs.heygen.com/docs/simple-python-app-for-generating-videos-from-heygen-templates"
+        )
+        await cb.message.answer("\n".join(lines), parse_mode="HTML")
+    except Exception as e:
+        await cb.message.answer(
+            "❌ <b>Не удалось получить список шаблонов</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
+    await cb.answer()
+
+@router.callback_query(F.data == "heygen:choose")
+async def on_heygen_choose(cb: CallbackQuery, state: FSMContext):
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    files = sorted([p for p in base.glob("*.json")], key=lambda p: p.stat().st_mtime, reverse=True)[:8]
+    if not files:
+        await cb.message.answer("⚠️ Нет JSON-бандлов. Сначала сгенерируй промты.", parse_mode="HTML")
+        await cb.answer()
+        return
+    await state.update_data(heygen_candidates=[f.name for f in files])
+    kb = InlineKeyboardBuilder()
+    for idx, f in enumerate(files):
+        kb.button(text=f"{idx+1}. {f.name}", callback_data=f"heygen:pick:{idx}")
+    kb.button(text="⬅️ Назад", callback_data="menu:heygen")
+    kb.adjust(1, *(1 for _ in files), 1)
+    await state.set_state(HeyGenStates.choosing_bundle)
+    await cb.message.answer("📂 Выбери JSON-бандл для HeyGen:", reply_markup=kb.as_markup())
+    await cb.answer()
+
+@router.callback_query(F.data == "tts:choose")
+async def on_tts_choose(cb: CallbackQuery, state: FSMContext):
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    files = sorted([p for p in base.glob("*.json")], key=lambda p: p.stat().st_mtime, reverse=True)[:8]
+    if not files:
+        await cb.message.answer("⚠️ Нет JSON-бандлов. Сначала сгенерируй промты.", parse_mode="HTML")
+        await cb.answer()
+        return
+    await state.update_data(tts_candidates=[f.name for f in files])
+    kb = InlineKeyboardBuilder()
+    for idx, f in enumerate(files):
+        kb.button(text=f"{idx+1}. {f.name}", callback_data=f"tts:pick:{idx}")
+    kb.button(text="⬅️ Назад", callback_data="menu:tts")
+    kb.adjust(1, *(1 for _ in files), 1)
+    await cb.message.answer("📂 Выбери JSON-бандл для озвучки:", reply_markup=kb.as_markup())
+    await cb.answer()
+
+@router.callback_query(StateFilter(HeyGenStates.choosing_bundle), F.data.startswith("heygen:pick:"))
+async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    candidates = data.get("heygen_candidates") or []
+    try:
+        idx = int(cb.data.split(":")[-1])
+    except Exception:
+        await cb.message.answer("⚠️ Неверный выбор.", parse_mode="HTML")
+        await cb.answer()
+        return
+    if idx < 0 or idx >= len(candidates):
+        await cb.message.answer("⚠️ Выбранный индекс вне диапазона.", parse_mode="HTML")
+        await cb.answer()
+        return
+    fname = candidates[idx]
+    await state.clear()
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    target = base / fname
+    if not target.exists():
+        await cb.message.answer("⚠️ Файл не найден в generated_prompts/.", parse_mode="HTML")
+        await cb.answer()
+        return
+    if not Config.HEYGEN_API_KEY:
+        await cb.message.answer("⚠️ HeyGen не настроен. Укажи HEYGEN_API_KEY в .env", parse_mode="HTML")
+        await cb.answer()
+        return
+    processing = await cb.message.answer(
+        "⏳ <b>Запускаю генерацию видео в HeyGen...</b>\n"
+        f"Бандл: <code>{fname}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        with target.open("r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        video_prompt_text = (bundle.get("prompts") or {}).get("video", "") or ""
+        if not video_prompt_text:
+            await processing.edit_text(
+                "⚠️ <b>В JSON отсутствует промт для 'video'.</b>",
+                parse_mode="HTML"
+            )
+            await cb.answer()
+            return
+        client = HeyGenClient()
+        if not Config.HEYGEN_TEMPLATE_ID:
+            await processing.edit_text(
+                "⚠️ <b>Не задан HEYGEN_TEMPLATE_ID</b>\n"
+                "Открой меню: 🎭 HeyGen видео → 🧩 Список шаблонов, скопируй id и добавь в <code>.env</code>.\n"
+                "Документация: https://docs.heygen.com/docs/simple-python-app-for-generating-videos-from-heygen-templates",
+                parse_mode="HTML"
+            )
+            await cb.answer()
+            return
+        tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
+        tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
+        vars_payload = _prepare_template_variables_from_text(
+            video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
+        )
+        title = bundle.get("theme") or None
+        create_resp = await asyncio.to_thread(
+            client.generate_from_template,
+            Config.HEYGEN_TEMPLATE_ID,
+            vars_payload,
+            title,
+            Config.HEYGEN_TEMPLATE_CAPTION
+        )
+        video_id = (
+            (create_resp.get("data") or {}).get("video_id")
+            or create_resp.get("video_id")
+            or create_resp.get("id")
+        )
+        if not video_id:
+            pretty = escape(json.dumps(create_resp, ensure_ascii=False, indent=2), quote=False)
+            await processing.edit_text(
+                "⚠️ <b>Не удалось получить ID видео из ответа HeyGen.</b>\n\n"
+                f"<pre>{pretty}</pre>",
+                parse_mode="HTML"
+            )
+            await cb.answer()
+            return
+        await processing.edit_text(
+            "🚀 <b>Видео постановлено в очередь на генерацию.</b>\n"
+            f"ID: <code>{video_id}</code>\n"
+            "⏳ Ожидаю готовность...",
+            parse_mode="HTML"
+        )
+        attempts = 0
+        download_url = ""
+        status_text = ""
+        while attempts < 24:
+            status_resp = await asyncio.to_thread(client.get_video_status, video_id)
+            data_resp = status_resp.get("data") or status_resp
+            status_text = str(data_resp.get("status") or data_resp.get("state") or "")
+            download_url = (
+                data_resp.get("video_url")
+                or data_resp.get("download_url")
+                or data_resp.get("url")
+                or ""
+            )
+            if status_text.lower() in ("completed", "succeeded", "ready") and download_url:
+                break
+            attempts += 1
+            await asyncio.sleep(5)
+        if download_url:
+            await processing.edit_text(
+                "✅ <b>Видео готово!</b>\n"
+                f"ID: <code>{video_id}</code>\n"
+                f"🔗 Ссылка: {download_url}",
+                parse_mode="HTML"
+            )
+        else:
+            safe_status = escape(status_text or "unknown", quote=False)
+            await processing.edit_text(
+                "⚠️ <b>Генерация еще не завершена.</b>\n"
+                f"ID: <code>{video_id}</code>\n"
+                f"Статус: <code>{safe_status}</code>\n"
+                "Попробуй позже проверить статус повторно.",
+                parse_mode="HTML"
+            )
+    except Exception as e:
+        await processing.edit_text(
+            "❌ <b>Ошибка запуска HeyGen</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
+    await cb.answer()
+
+@router.callback_query(F.data.startswith("tts:pick:"))
+async def on_tts_pick(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    candidates = data.get("tts_candidates") or []
+    try:
+        idx = int(cb.data.split(":")[-1])
+    except Exception:
+        await cb.message.answer("⚠️ Неверный выбор.", parse_mode="HTML")
+        await cb.answer()
+        return
+    if idx < 0 or idx >= len(candidates):
+        await cb.message.answer("⚠️ Выбранный индекс вне диапазона.", parse_mode="HTML")
+        await cb.answer()
+        return
+    fname = candidates[idx]
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    target = base / fname
+    if not target.exists():
+        await cb.message.answer("⚠️ Файл не найден в generated_prompts/.", parse_mode="HTML")
+        await cb.answer()
+        return
+    if not Config.ELEVENLABS_API_KEY:
+        await cb.message.answer("⚠️ ElevenLabs не настроен. Укажи ELEVENLABS_API_KEY в .env", parse_mode="HTML")
+        await cb.answer()
+        return
+    processing = await cb.message.answer(
+        "⏳ <b>Генерирую озвучку (ElevenLabs)...</b>\n"
+        f"Бандл: <code>{fname}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        with target.open("r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        audio_prompt = (bundle.get("prompts") or {}).get("audio", "") or ""
+        script = _extract_speech_script(audio_prompt)
+        if not script:
+            await processing.edit_text(
+                "⚠️ <b>Не удалось извлечь текст озвучки из JSON.</b>\n"
+                "Убедись, что в разделе audio есть секция [ТЕКСТ ОЗВУЧКИ].",
+                parse_mode="HTML"
+            )
+            await cb.answer()
+            return
+        tts = ElevenLabsClient()
+        mp3_bytes = await asyncio.to_thread(tts.synthesize, script)
+        out_dir = Path(__file__).resolve().parent / "generated_audio"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / (target.stem + "_voice.mp3")
+        with out_file.open("wb") as wf:
+            wf.write(mp3_bytes)
+        buf = BufferedInputFile(mp3_bytes, filename=out_file.name)
+        await cb.message.answer_audio(
+            audio=buf,
+            caption=f"✅ Озвучка готова\n📦 <code>generated_audio/{out_file.name}</code>",
+            parse_mode="HTML"
+        )
+        await processing.delete()
+    except Exception as e:
+        await processing.edit_text(
+            "❌ <b>Ошибка генерации озвучки</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
+    await state.clear()
+    await cb.answer()
 
 @router.callback_query(F.data == "menu:back")
 async def on_menu_back(cb: CallbackQuery):
@@ -189,8 +496,10 @@ async def on_menu_back(cb: CallbackQuery):
     kb.button(text="🎬 Промты", callback_data="menu:prompts")
     kb.button(text="✍️ Пост", callback_data="menu:post")
     kb.button(text="📦 Пост из последнего", callback_data="menu:post_latest")
+    kb.button(text="🎭 HeyGen видео", callback_data="menu:heygen")
+    kb.button(text="🔊 Озвучка", callback_data="menu:tts")
     kb.button(text="❓ Помощь", callback_data="menu:help")
-    kb.adjust(2, 2)
+    kb.adjust(2, 2, 1, 1)
     await cb.message.edit_text("📋 <b>Меню</b>", parse_mode="HTML", reply_markup=kb.as_markup())
     await cb.answer()
 
@@ -318,8 +627,321 @@ async def on_post_bundle_text(message: Message, state: FSMContext):
             f"<code>{escape(str(e), quote=False)}</code>",
             parse_mode="HTML"
         )
-    finally:
-        await state.clear()
+
+# === HeyGen: генерация видео по промту из JSON ===
+
+def _extract_speech_script(audio_prompt: str) -> str:
+    """
+    Извлекает текст озвучки из секции [ТЕКСТ ОЗВУЧКИ] промта.
+    Если секция не найдена, пытается убрать заголовки в квадратных скобках и вернуть очищенный текст.
+    """
+    if not audio_prompt:
+        return ""
+    lines = audio_prompt.splitlines()
+    collecting = False
+    script_lines = []
+    # Поиск секции [ТЕКСТ ОЗВУЧКИ] (без учета регистра)
+    for line in lines:
+        header_match = re.match(r"\s*\[(.+?)\]\s*$", line.strip())
+        if header_match:
+            title = header_match.group(1).strip().lower()
+            if "текст озвучки" in title:
+                collecting = True
+                continue
+            if collecting:
+                # Дошли до следующей секции
+                break
+        elif collecting:
+            script_lines.append(line)
+    script = "\n".join(l.strip() for l in script_lines).strip()
+    if script:
+        return script
+    # Фолбэк: удаляем строки-заголовки вида [НЕЧТО] и возвращаем оставшийся текст
+    cleaned = []
+    for line in lines:
+        if re.match(r"\s*\[.+?\]\s*$", line.strip()):
+            continue
+        cleaned.append(line)
+    fallback = "\n".join(cleaned).strip()
+    # Ограничим избыточно длинный промт
+    return fallback[:4000]
+
+
+def _prepare_template_variables_from_text(text: str, tmpl_vars: dict, preferred: str | None = None) -> dict:
+    """
+    Build variables payload for HeyGen template generation from a plain text.
+    - If preferred variable name is provided and exists as a text variable, use it.
+    - Otherwise, pick the first 'text' variable from template.
+    """
+    text = (text or "").strip()
+    if not isinstance(tmpl_vars, dict):
+        tmpl_vars = {}
+    # Normalize keys
+    def is_text_var(v: dict) -> bool:
+        return isinstance(v, dict) and str(v.get("type", "")).lower() == "text"
+    if preferred and preferred in tmpl_vars and is_text_var(tmpl_vars[preferred]):
+        return {
+            preferred: {
+                "name": preferred,
+                "type": "text",
+                "properties": {"content": text}
+            }
+        }
+    for name, meta in tmpl_vars.items():
+        if is_text_var(meta):
+            return {
+                name: {
+                    "name": name,
+                    "type": "text",
+                    "properties": {"content": text}
+                }
+            }
+    # Fallback: synthesize a generic variable
+    return {
+        "script": {
+            "name": "script",
+            "type": "text",
+            "properties": {"content": text}
+        }
+    }
+
+@router.message(Command("heygen_latest"))
+async def cmd_heygen_from_latest(message: Message):
+    """
+    Сгенерировать видео в HeyGen, используя последний JSON-бандл в generated_prompts/.
+    Берет промт 'video' из JSON.
+    """
+    if not Config.HEYGEN_API_KEY:
+        await message.answer("⚠️ HeyGen не настроен. Укажи HEYGEN_API_KEY в .env", parse_mode="HTML")
+        return
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    files = sorted([p for p in base.glob("*.json")], key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        await message.answer("⚠️ Нет JSON-бандлов. Сначала сгенерируй промты.", parse_mode="HTML")
+        return
+    bundle_path = files[0]
+    processing = await message.answer(
+        "⏳ <b>Запускаю генерацию видео в HeyGen...</b>\n"
+        f"Бандл: <code>{bundle_path.name}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        with bundle_path.open("r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        video_prompt_text = (bundle.get("prompts") or {}).get("video", "") or ""
+        if not video_prompt_text:
+            await processing.edit_text(
+                "⚠️ <b>В JSON отсутствует промт для 'video'.</b>",
+                parse_mode="HTML"
+            )
+            return
+        client = HeyGenClient()
+        # Требуем template_id: без него генерация невозможна на новых эндпоинтах
+        if not Config.HEYGEN_TEMPLATE_ID:
+            await processing.edit_text(
+                "⚠️ <b>Не задан HEYGEN_TEMPLATE_ID</b>\n"
+                "Открой меню: 🎭 HeyGen видео → 🧩 Список шаблонов, скопируй id и добавь в <code>.env</code>.\n"
+                "Документация: https://docs.heygen.com/docs/simple-python-app-for-generating-videos-from-heygen-templates",
+                parse_mode="HTML"
+            )
+            return
+        tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
+        tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
+        vars_payload = _prepare_template_variables_from_text(
+            video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
+        )
+        title = bundle.get("theme") or None
+        create_resp = await asyncio.to_thread(
+            client.generate_from_template,
+            Config.HEYGEN_TEMPLATE_ID,
+            vars_payload,
+            title,
+            Config.HEYGEN_TEMPLATE_CAPTION
+        )
+        # Попытка извлечения ID
+        video_id = (
+            (create_resp.get("data") or {}).get("video_id")
+            or create_resp.get("video_id")
+            or create_resp.get("id")
+        )
+        if not video_id:
+            pretty = escape(json.dumps(create_resp, ensure_ascii=False, indent=2), quote=False)
+            await processing.edit_text(
+                "⚠️ <b>Не удалось получить ID видео из ответа HeyGen.</b>\n\n"
+                f"<pre>{pretty}</pre>",
+                parse_mode="HTML"
+            )
+            return
+        await processing.edit_text(
+            "🚀 <b>Видео постановлено в очередь на генерацию.</b>\n"
+            f"ID: <code>{video_id}</code>\n"
+            "⏳ Ожидаю готовность...",
+            parse_mode="HTML"
+        )
+        # Ожидаем готовность (до ~2 минут)
+        attempts = 0
+        download_url = ""
+        status_text = ""
+        while attempts < 24:
+            status_resp = await asyncio.to_thread(client.get_video_status, video_id)
+            data = status_resp.get("data") or status_resp
+            status_text = str(data.get("status") or data.get("state") or "")
+            download_url = (
+                data.get("video_url")
+                or data.get("download_url")
+                or data.get("url")
+                or ""
+            )
+            if status_text.lower() in ("completed", "succeeded", "ready") and download_url:
+                break
+            attempts += 1
+            await asyncio.sleep(5)
+        if download_url:
+            await processing.edit_text(
+                "✅ <b>Видео готово!</b>\n"
+                f"ID: <code>{video_id}</code>\n"
+                f"🔗 Ссылка: {download_url}",
+                parse_mode="HTML"
+            )
+        else:
+            safe_status = escape(status_text or "unknown", quote=False)
+            await processing.edit_text(
+                "⚠️ <b>Генерация еще не завершена.</b>\n"
+                f"ID: <code>{video_id}</code>\n"
+                f"Статус: <code>{safe_status}</code>\n"
+                "Попробуй позже команду снова, чтобы проверить статус.",
+                parse_mode="HTML"
+            )
+    except Exception as e:
+        await processing.edit_text(
+            "❌ <b>Ошибка запуска HeyGen</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
+
+
+@router.message(Command("heygen_from"))
+async def cmd_heygen_from_file(message: Message):
+    """
+    Сгенерировать видео в HeyGen из указанного JSON-файла.
+    Использование: /heygen_from filename.json
+    """
+    if not Config.HEYGEN_API_KEY:
+        await message.answer("⚠️ HeyGen не настроен. Укажи HEYGEN_API_KEY в .env", parse_mode="HTML")
+        return
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "Использование: <code>/heygen_from имя_файла.json</code>\n"
+            "Файл должен находиться в <code>generated_prompts/</code>.",
+            parse_mode="HTML"
+        )
+        return
+    raw = parts[1].strip()
+    fname = raw if raw.lower().endswith(".json") else f"{raw}.json"
+    if any(bad in fname for bad in ("..", "/", "\\")):
+        await message.answer("⚠️ Неверное имя файла.", parse_mode="HTML")
+        return
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    target = base / fname
+    if not target.exists():
+        await message.answer("⚠️ Файл не найден в generated_prompts/.", parse_mode="HTML")
+        return
+    processing = await message.answer(
+        "⏳ <b>Запускаю генерацию видео в HeyGen...</b>\n"
+        f"Бандл: <code>{fname}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        with target.open("r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        video_prompt_text = (bundle.get("prompts") or {}).get("video", "") or ""
+        if not video_prompt_text:
+            await processing.edit_text(
+                "⚠️ <b>В JSON отсутствует промт для 'video'.</b>",
+                parse_mode="HTML"
+            )
+            return
+        client = HeyGenClient()
+        if not Config.HEYGEN_TEMPLATE_ID:
+            await processing.edit_text(
+                "⚠️ <b>Не задан HEYGEN_TEMPLATE_ID</b>\n"
+                "Открой меню: 🎭 HeyGen видео → 🧩 Список шаблонов, скопируй id и добавь в <code>.env</code>.\n"
+                "Документация: https://docs.heygen.com/docs/simple-python-app-for-generating-videos-from-heygen-templates",
+                parse_mode="HTML"
+            )
+            return
+        tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
+        tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
+        vars_payload = _prepare_template_variables_from_text(
+            video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
+        )
+        title = bundle.get("theme") or None
+        create_resp = await asyncio.to_thread(
+            client.generate_from_template,
+            Config.HEYGEN_TEMPLATE_ID,
+            vars_payload,
+            title,
+            Config.HEYGEN_TEMPLATE_CAPTION
+        )
+        video_id = (
+            (create_resp.get("data") or {}).get("video_id")
+            or create_resp.get("video_id")
+            or create_resp.get("id")
+        )
+        if not video_id:
+            pretty = escape(json.dumps(create_resp, ensure_ascii=False, indent=2), quote=False)
+            await processing.edit_text(
+                "⚠️ <b>Не удалось получить ID видео из ответа HeyGen.</b>\n\n"
+                f"<pre>{pretty}</pre>",
+                parse_mode="HTML"
+            )
+            return
+        await processing.edit_text(
+            "🚀 <b>Видео постановлено в очередь на генерацию.</b>\n"
+            f"ID: <code>{video_id}</code>\n"
+            "⏳ Ожидаю готовность...",
+            parse_mode="HTML"
+        )
+        attempts = 0
+        download_url = ""
+        status_text = ""
+        while attempts < 24:
+            status_resp = await asyncio.to_thread(client.get_video_status, video_id)
+            data = status_resp.get("data") or status_resp
+            status_text = str(data.get("status") or data.get("state") or "")
+            download_url = (
+                data.get("video_url")
+                or data.get("download_url")
+                or data.get("url")
+                or ""
+            )
+            if status_text.lower() in ("completed", "succeeded", "ready") and download_url:
+                break
+            attempts += 1
+            await asyncio.sleep(5)
+        if download_url:
+            await processing.edit_text(
+                "✅ <b>Видео готово!</b>\n"
+                f"ID: <code>{video_id}</code>\n"
+                f"🔗 Ссылка: {download_url}",
+                parse_mode="HTML"
+            )
+        else:
+            safe_status = escape(status_text or "unknown", quote=False)
+            await processing.edit_text(
+                "⚠️ <b>Генерация еще не завершена.</b>\n"
+                f"ID: <code>{video_id}</code>\n"
+                f"Статус: <code>{safe_status}</code>\n"
+                "Попробуй позже проверить статус повторно.",
+                parse_mode="HTML"
+            )
+    except Exception as e:
+        await processing.edit_text(
+            "❌ <b>Ошибка запуска HeyGen</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
@@ -343,6 +965,121 @@ async def cmd_cancel(message: Message, state: FSMContext):
         parse_mode="HTML"
     )
 
+@router.message(Command("tts_latest"))
+async def cmd_tts_latest(message: Message):
+    """
+    Сгенерировать озвучку из последнего JSON-бандла (промт audio) через ElevenLabs.
+    """
+    if not Config.ELEVENLABS_API_KEY:
+        await message.answer("⚠️ ElevenLabs не настроен. Укажи ELEVENLABS_API_KEY в .env", parse_mode="HTML")
+        return
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    files = sorted([p for p in base.glob("*.json")], key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        await message.answer("⚠️ Нет JSON-бандлов. Сначала сгенерируй промты.", parse_mode="HTML")
+        return
+    bundle_path = files[0]
+    processing = await message.answer(
+        "⏳ <b>Генерирую озвучку (ElevenLabs) из последнего JSON...</b>\n"
+        f"<code>{bundle_path.name}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        with bundle_path.open("r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        audio_prompt = (bundle.get("prompts") or {}).get("audio", "") or ""
+        script = _extract_speech_script(audio_prompt)
+        if not script:
+            await processing.edit_text(
+                "⚠️ <b>Не удалось извлечь текст озвучки из JSON.</b>\n"
+                "Убедись, что в разделе audio есть секция [ТЕКСТ ОЗВУЧКИ].",
+                parse_mode="HTML"
+            )
+            return
+        tts = ElevenLabsClient()
+        mp3_bytes = await asyncio.to_thread(tts.synthesize, script)
+        out_dir = Path(__file__).resolve().parent / "generated_audio"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / (bundle_path.stem + "_voice.mp3")
+        with out_file.open("wb") as wf:
+            wf.write(mp3_bytes)
+        buf = BufferedInputFile(mp3_bytes, filename=out_file.name)
+        await processing.delete()
+        await message.answer_audio(
+            audio=buf,
+            caption=f"✅ Озвучка готова\n📦 <code>generated_audio/{out_file.name}</code>",
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        await processing.edit_text(
+            "❌ <b>Ошибка генерации озвучки</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
+
+@router.message(Command("tts_from"))
+async def cmd_tts_from(message: Message):
+    """
+    Сгенерировать озвучку из указанного JSON-бандла: /tts_from filename.json
+    """
+    if not Config.ELEVENLABS_API_KEY:
+        await message.answer("⚠️ ElevenLabs не настроен. Укажи ELEVENLABS_API_KEY в .env", parse_mode="HTML")
+        return
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "Использование: <code>/tts_from имя_файла.json</code>\n"
+            "Файл должен находиться в <code>generated_prompts/</code>.",
+            parse_mode="HTML"
+        )
+        return
+    raw = parts[1].strip()
+    fname = raw if raw.lower().endswith(".json") else f"{raw}.json"
+    if any(bad in fname for bad in ("..", "/", "\\")):
+        await message.answer("⚠️ Неверное имя файла.", parse_mode="HTML")
+        return
+    base = Path(__file__).resolve().parent / "generated_prompts"
+    target = base / fname
+    if not target.exists():
+        await message.answer("⚠️ Файл не найден в generated_prompts/.", parse_mode="HTML")
+        return
+    processing = await message.answer(
+        "⏳ <b>Генерирую озвучку (ElevenLabs)...</b>\n"
+        f"Бандл: <code>{fname}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        with target.open("r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        audio_prompt = (bundle.get("prompts") or {}).get("audio", "") or ""
+        script = _extract_speech_script(audio_prompt)
+        if not script:
+            await processing.edit_text(
+                "⚠️ <b>Не удалось извлечь текст озвучки из JSON.</b>\n"
+                "Убедись, что в разделе audio есть секция [ТЕКСТ ОЗВУЧКИ].",
+                parse_mode="HTML"
+            )
+            return
+        tts = ElevenLabsClient()
+        mp3_bytes = await asyncio.to_thread(tts.synthesize, script)
+        out_dir = Path(__file__).resolve().parent / "generated_audio"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / (target.stem + "_voice.mp3")
+        with out_file.open("wb") as wf:
+            wf.write(mp3_bytes)
+        buf = BufferedInputFile(mp3_bytes, filename=out_file.name)
+        await processing.delete()
+        await message.answer_audio(
+            audio=buf,
+            caption=f"✅ Озвучка готова\n📦 <code>generated_audio/{out_file.name}</code>",
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        await processing.edit_text(
+            "❌ <b>Ошибка генерации озвучки</b>\n\n"
+            f"<code>{escape(str(e), quote=False)}</code>",
+            parse_mode="HTML"
+        )
 
 @router.message(Command("post_latest"))
 async def cmd_generate_post_latest(message: Message):
