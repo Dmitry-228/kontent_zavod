@@ -329,10 +329,17 @@ async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
         f"Бандл: <code>{fname}</code>",
         parse_mode="HTML"
     )
+    # Acknowledge the callback immediately to avoid "query is too old"
+    try:
+        await cb.answer()
+    except Exception:
+        pass
     try:
         with target.open("r", encoding="utf-8") as f:
             bundle = json.load(f)
-        video_prompt_text = (bundle.get("prompts") or {}).get("video", "") or ""
+        source_key = (Config.HEYGEN_TEXT_SOURCE or "video").strip().lower()
+        prompts_map = (bundle.get("prompts") or {})
+        video_prompt_text = (prompts_map.get(source_key) or prompts_map.get("video") or "") or ""
         if not video_prompt_text:
             await processing.edit_text(
                 "⚠️ <b>В JSON отсутствует промт для 'video'.</b>",
@@ -341,7 +348,7 @@ async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
             await cb.answer()
             return
         client = HeyGenClient()
-        if not Config.HEYGEN_TEMPLATE_ID:
+        if not Config.HEYGEN_TEMPLATE_ID and not Config.HEYGEN_DISABLE_TEMPLATE:
             await processing.edit_text(
                 "⚠️ <b>Не задан HEYGEN_TEMPLATE_ID</b>\n"
                 "Открой меню: 🎭 HeyGen видео → 🧩 Список шаблонов, скопируй id и добавь в <code>.env</code>.\n"
@@ -350,19 +357,36 @@ async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
             )
             await cb.answer()
             return
-        tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
-        tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
-        vars_payload = _prepare_template_variables_from_text(
-            video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
-        )
         title = bundle.get("theme") or None
-        create_resp = await asyncio.to_thread(
-            client.generate_from_template,
-            Config.HEYGEN_TEMPLATE_ID,
-            vars_payload,
-            title,
-            Config.HEYGEN_TEMPLATE_CAPTION
-        )
+        if Config.HEYGEN_DISABLE_TEMPLATE:
+            create_resp = await asyncio.to_thread(
+                client.create_video,
+                video_prompt_text,
+                Config.HEYGEN_AVATAR_ID,
+                Config.HEYGEN_VOICE_ID
+            )
+        else:
+            tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
+            tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
+            vars_payload = _prepare_template_variables_from_text(
+                video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
+            )
+            # Try template-based generation first; fallback to non-template if it fails (e.g., 400 Bad Request)
+            try:
+                create_resp = await asyncio.to_thread(
+                    client.generate_from_template,
+                    Config.HEYGEN_TEMPLATE_ID,
+                    vars_payload,
+                    title,
+                    Config.HEYGEN_TEMPLATE_CAPTION
+                )
+            except Exception:
+                create_resp = await asyncio.to_thread(
+                    client.create_video,
+                    video_prompt_text,
+                    Config.HEYGEN_AVATAR_ID,
+                    Config.HEYGEN_VOICE_ID
+                )
         video_id = (
             (create_resp.get("data") or {}).get("video_id")
             or create_resp.get("video_id")
@@ -386,7 +410,7 @@ async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
         attempts = 0
         download_url = ""
         status_text = ""
-        while attempts < 24:
+        while attempts < Config.HEYGEN_STATUS_MAX_ATTEMPTS:
             status_resp = await asyncio.to_thread(client.get_video_status, video_id)
             data_resp = status_resp.get("data") or status_resp
             status_text = str(data_resp.get("status") or data_resp.get("state") or "")
@@ -399,7 +423,7 @@ async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
             if status_text.lower() in ("completed", "succeeded", "ready") and download_url:
                 break
             attempts += 1
-            await asyncio.sleep(5)
+            await asyncio.sleep(Config.HEYGEN_STATUS_INTERVAL_SEC)
         if download_url:
             await processing.edit_text(
                 "✅ <b>Видео готово!</b>\n"
@@ -422,7 +446,7 @@ async def on_heygen_pick(cb: CallbackQuery, state: FSMContext):
             f"<code>{escape(str(e), quote=False)}</code>",
             parse_mode="HTML"
         )
-    await cb.answer()
+    # Do not answer the callback here; it may be too late
 
 @router.callback_query(F.data.startswith("tts:pick:"))
 async def on_tts_pick(cb: CallbackQuery, state: FSMContext):
@@ -671,7 +695,7 @@ def _prepare_template_variables_from_text(text: str, tmpl_vars: dict, preferred:
     """
     Build variables payload for HeyGen template generation from a plain text.
     - If preferred variable name is provided and exists as a text variable, use it.
-    - Otherwise, pick the first 'text' variable from template.
+    - Otherwise, fill ALL 'text' variables from the template (many templates require several).
     """
     text = (text or "").strip()
     if not isinstance(tmpl_vars, dict):
@@ -687,15 +711,17 @@ def _prepare_template_variables_from_text(text: str, tmpl_vars: dict, preferred:
                 "properties": {"content": text}
             }
         }
+    # Fill all text variables if present
+    payload: dict = {}
     for name, meta in tmpl_vars.items():
         if is_text_var(meta):
-            return {
-                name: {
-                    "name": name,
-                    "type": "text",
-                    "properties": {"content": text}
-                }
+            payload[name] = {
+                "name": name,
+                "type": "text",
+                "properties": {"content": text}
             }
+    if payload:
+        return payload
     # Fallback: synthesize a generic variable
     return {
         "script": {
@@ -728,7 +754,9 @@ async def cmd_heygen_from_latest(message: Message):
     try:
         with bundle_path.open("r", encoding="utf-8") as f:
             bundle = json.load(f)
-        video_prompt_text = (bundle.get("prompts") or {}).get("video", "") or ""
+        source_key = (Config.HEYGEN_TEXT_SOURCE or "video").strip().lower()
+        prompts_map = (bundle.get("prompts") or {})
+        video_prompt_text = (prompts_map.get(source_key) or prompts_map.get("video") or "") or ""
         if not video_prompt_text:
             await processing.edit_text(
                 "⚠️ <b>В JSON отсутствует промт для 'video'.</b>",
@@ -736,8 +764,8 @@ async def cmd_heygen_from_latest(message: Message):
             )
             return
         client = HeyGenClient()
-        # Требуем template_id: без него генерация невозможна на новых эндпоинтах
-        if not Config.HEYGEN_TEMPLATE_ID:
+        # Требуем template_id, если шаблоны не отключены
+        if not Config.HEYGEN_TEMPLATE_ID and not Config.HEYGEN_DISABLE_TEMPLATE:
             await processing.edit_text(
                 "⚠️ <b>Не задан HEYGEN_TEMPLATE_ID</b>\n"
                 "Открой меню: 🎭 HeyGen видео → 🧩 Список шаблонов, скопируй id и добавь в <code>.env</code>.\n"
@@ -745,19 +773,35 @@ async def cmd_heygen_from_latest(message: Message):
                 parse_mode="HTML"
             )
             return
-        tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
-        tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
-        vars_payload = _prepare_template_variables_from_text(
-            video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
-        )
         title = bundle.get("theme") or None
-        create_resp = await asyncio.to_thread(
-            client.generate_from_template,
-            Config.HEYGEN_TEMPLATE_ID,
-            vars_payload,
-            title,
-            Config.HEYGEN_TEMPLATE_CAPTION
-        )
+        if Config.HEYGEN_DISABLE_TEMPLATE:
+            create_resp = await asyncio.to_thread(
+                client.create_video,
+                video_prompt_text,
+                Config.HEYGEN_AVATAR_ID,
+                Config.HEYGEN_VOICE_ID
+            )
+        else:
+            tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
+            tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
+            vars_payload = _prepare_template_variables_from_text(
+                video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
+            )
+            try:
+                create_resp = await asyncio.to_thread(
+                    client.generate_from_template,
+                    Config.HEYGEN_TEMPLATE_ID,
+                    vars_payload,
+                    title,
+                    Config.HEYGEN_TEMPLATE_CAPTION
+                )
+            except Exception:
+                create_resp = await asyncio.to_thread(
+                    client.create_video,
+                    video_prompt_text,
+                    Config.HEYGEN_AVATAR_ID,
+                    Config.HEYGEN_VOICE_ID
+                )
         # Попытка извлечения ID
         video_id = (
             (create_resp.get("data") or {}).get("video_id")
@@ -778,11 +822,11 @@ async def cmd_heygen_from_latest(message: Message):
             "⏳ Ожидаю готовность...",
             parse_mode="HTML"
         )
-        # Ожидаем готовность (до ~2 минут)
+        # Ожидаем готовность
         attempts = 0
         download_url = ""
         status_text = ""
-        while attempts < 24:
+        while attempts < Config.HEYGEN_STATUS_MAX_ATTEMPTS:
             status_resp = await asyncio.to_thread(client.get_video_status, video_id)
             data = status_resp.get("data") or status_resp
             status_text = str(data.get("status") or data.get("state") or "")
@@ -795,7 +839,7 @@ async def cmd_heygen_from_latest(message: Message):
             if status_text.lower() in ("completed", "succeeded", "ready") and download_url:
                 break
             attempts += 1
-            await asyncio.sleep(5)
+            await asyncio.sleep(Config.HEYGEN_STATUS_INTERVAL_SEC)
         if download_url:
             await processing.edit_text(
                 "✅ <b>Видео готово!</b>\n"
@@ -855,7 +899,9 @@ async def cmd_heygen_from_file(message: Message):
     try:
         with target.open("r", encoding="utf-8") as f:
             bundle = json.load(f)
-        video_prompt_text = (bundle.get("prompts") or {}).get("video", "") or ""
+        source_key = (Config.HEYGEN_TEXT_SOURCE or "video").strip().lower()
+        prompts_map = (bundle.get("prompts") or {})
+        video_prompt_text = (prompts_map.get(source_key) or prompts_map.get("video") or "") or ""
         if not video_prompt_text:
             await processing.edit_text(
                 "⚠️ <b>В JSON отсутствует промт для 'video'.</b>",
@@ -863,7 +909,7 @@ async def cmd_heygen_from_file(message: Message):
             )
             return
         client = HeyGenClient()
-        if not Config.HEYGEN_TEMPLATE_ID:
+        if not Config.HEYGEN_TEMPLATE_ID and not Config.HEYGEN_DISABLE_TEMPLATE:
             await processing.edit_text(
                 "⚠️ <b>Не задан HEYGEN_TEMPLATE_ID</b>\n"
                 "Открой меню: 🎭 HeyGen видео → 🧩 Список шаблонов, скопируй id и добавь в <code>.env</code>.\n"
@@ -871,19 +917,35 @@ async def cmd_heygen_from_file(message: Message):
                 parse_mode="HTML"
             )
             return
-        tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
-        tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
-        vars_payload = _prepare_template_variables_from_text(
-            video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
-        )
         title = bundle.get("theme") or None
-        create_resp = await asyncio.to_thread(
-            client.generate_from_template,
-            Config.HEYGEN_TEMPLATE_ID,
-            vars_payload,
-            title,
-            Config.HEYGEN_TEMPLATE_CAPTION
-        )
+        if Config.HEYGEN_DISABLE_TEMPLATE:
+            create_resp = await asyncio.to_thread(
+                client.create_video,
+                video_prompt_text,
+                Config.HEYGEN_AVATAR_ID,
+                Config.HEYGEN_VOICE_ID
+            )
+        else:
+            tmpl = await asyncio.to_thread(client.get_template, Config.HEYGEN_TEMPLATE_ID)
+            tmpl_vars = ((tmpl or {}).get("data") or {}).get("variables", {}) or {}
+            vars_payload = _prepare_template_variables_from_text(
+                video_prompt_text, tmpl_vars, Config.HEYGEN_TEMPLATE_VAR
+            )
+            try:
+                create_resp = await asyncio.to_thread(
+                    client.generate_from_template,
+                    Config.HEYGEN_TEMPLATE_ID,
+                    vars_payload,
+                    title,
+                    Config.HEYGEN_TEMPLATE_CAPTION
+                )
+            except Exception:
+                create_resp = await asyncio.to_thread(
+                    client.create_video,
+                    video_prompt_text,
+                    Config.HEYGEN_AVATAR_ID,
+                    Config.HEYGEN_VOICE_ID
+                )
         video_id = (
             (create_resp.get("data") or {}).get("video_id")
             or create_resp.get("video_id")
@@ -906,7 +968,7 @@ async def cmd_heygen_from_file(message: Message):
         attempts = 0
         download_url = ""
         status_text = ""
-        while attempts < 24:
+        while attempts < Config.HEYGEN_STATUS_MAX_ATTEMPTS:
             status_resp = await asyncio.to_thread(client.get_video_status, video_id)
             data = status_resp.get("data") or status_resp
             status_text = str(data.get("status") or data.get("state") or "")
@@ -919,7 +981,7 @@ async def cmd_heygen_from_file(message: Message):
             if status_text.lower() in ("completed", "succeeded", "ready") and download_url:
                 break
             attempts += 1
-            await asyncio.sleep(5)
+            await asyncio.sleep(Config.HEYGEN_STATUS_INTERVAL_SEC)
         if download_url:
             await processing.edit_text(
                 "✅ <b>Видео готово!</b>\n"

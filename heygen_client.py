@@ -1,4 +1,6 @@
 import requests
+import time
+import random
 from typing import Dict, Optional, List, Tuple
 from config import Config
 
@@ -33,19 +35,22 @@ class HeyGenClient:
         Build a list of candidate URLs to try, covering base URL + v1/v2 variations and legacy endpoints.
         """
         base = (self.base_url or "").rstrip("/")
+        strict_v2 = getattr(Config, "HEYGEN_STRICT_V2", False)
         candidates: List[str] = []
         for rel in relative_paths:
             rel = rel.lstrip("/")
             if base:
                 candidates.append(f"{base}/{rel}")
                 # Try swapping version if base contains /v1 or /v2
-                if "/v1" in base:
-                    candidates.append(f"{base.replace('/v1', '/v2')}/{rel}")
-                if "/v2" in base:
-                    candidates.append(f"{base.replace('/v2', '/v1')}/{rel}")
+                if not strict_v2:
+                    if "/v1" in base:
+                        candidates.append(f"{base.replace('/v1', '/v2')}/{rel}")
+                    if "/v2" in base:
+                        candidates.append(f"{base.replace('/v2', '/v1')}/{rel}")
             # Always try absolute defaults as well
             candidates.append(f"https://api.heygen.com/v2/{rel}")
-            candidates.append(f"https://api.heygen.com/v1/{rel}")
+            if not strict_v2:
+                candidates.append(f"https://api.heygen.com/v1/{rel}")
         # Preserve order but remove duplicates
         seen = set()
         unique: List[str] = []
@@ -55,6 +60,24 @@ class HeyGenClient:
                 unique.append(url)
         return unique
 
+    def _sleep_backoff(self, attempt_idx: int, retry_after_hdr: Optional[str]) -> None:
+        """
+        Sleep using Retry-After header if present (seconds), otherwise exponential backoff with jitter.
+        """
+        if retry_after_hdr:
+            try:
+                seconds = int(retry_after_hdr.strip())
+                if seconds > 0:
+                    time.sleep(seconds)
+                    return
+            except Exception:
+                pass
+        base_ms = getattr(Config, "HEYGEN_RETRY_BASE_MS", 1000)
+        max_ms = getattr(Config, "HEYGEN_RETRY_MAX_MS", 8000)
+        # exponential backoff: base * 2^attempt capped at max, add 0-250ms jitter
+        wait_ms = min(base_ms * (2 ** max(attempt_idx - 1, 0)), max_ms) + random.randint(0, 250)
+        time.sleep(wait_ms / 1000.0)
+
     def _post_with_fallback(self, relative_paths: List[str], json: Dict) -> Tuple[Dict, str]:
         """
         Try POST against multiple candidate paths until one succeeds (non-404).
@@ -62,25 +85,41 @@ class HeyGenClient:
         """
         last_error: Optional[requests.exceptions.RequestException] = None
         last_response: Optional[requests.Response] = None
+        max_retries = getattr(Config, "HEYGEN_RETRY_MAX_ATTEMPTS", 3)
         for url in self._candidate_urls(relative_paths):
-            try:
-                resp = requests.post(url, json=json, headers=self._get_headers(), timeout=60)
-                # If 404, try next path; for other errors, raise
-                if resp.status_code == 404:
-                    last_response = resp
-                    continue
-                resp.raise_for_status()
-                return resp.json(), url
-            except requests.exceptions.HTTPError as e:
-                # For HTTP errors other than 404, stop early (likely auth/validation)
-                if getattr(e.response, "status_code", None) == 404:
-                    last_response = e.response
-                    continue
-                last_error = e
-                break
-            except requests.exceptions.RequestException as e:
-                last_error = e
-                break
+            attempt = 0
+            while True:
+                try:
+                    resp = requests.post(url, json=json, headers=self._get_headers(), timeout=60)
+                    # If 404, try next path; for other errors, raise or retry for 429/503
+                    if resp.status_code == 404:
+                        last_response = resp
+                        break  # try next URL
+                    if resp.status_code in (429, 503):
+                        attempt += 1
+                        if attempt > max_retries:
+                            resp.raise_for_status()
+                        self._sleep_backoff(attempt, resp.headers.get("Retry-After"))
+                        continue
+                    resp.raise_for_status()
+                    return resp.json(), url
+                except requests.exceptions.HTTPError as e:
+                    code = getattr(e.response, "status_code", None)
+                    if code == 404:
+                        last_response = e.response
+                        break  # try next URL
+                    if code in (429, 503):
+                        attempt += 1
+                        if attempt > max_retries:
+                            last_error = e
+                            break
+                        self._sleep_backoff(attempt, (e.response.headers or {}).get("Retry-After"))
+                        continue
+                    last_error = e
+                    break
+                except requests.exceptions.RequestException as e:
+                    last_error = e
+                    break
         if last_error:
             raise last_error
         if last_response is not None:
@@ -97,23 +136,40 @@ class HeyGenClient:
         """
         last_error: Optional[requests.exceptions.RequestException] = None
         last_response: Optional[requests.Response] = None
+        max_retries = getattr(Config, "HEYGEN_RETRY_MAX_ATTEMPTS", 3)
         for url in self._candidate_urls(relative_paths):
-            try:
-                resp = requests.get(url, params=params, headers=self._get_headers(), timeout=60)
-                if resp.status_code == 404:
-                    last_response = resp
-                    continue
-                resp.raise_for_status()
-                return resp.json(), url
-            except requests.exceptions.HTTPError as e:
-                if getattr(e.response, "status_code", None) == 404:
-                    last_response = e.response
-                    continue
-                last_error = e
-                break
-            except requests.exceptions.RequestException as e:
-                last_error = e
-                break
+            attempt = 0
+            while True:
+                try:
+                    resp = requests.get(url, params=params, headers=self._get_headers(), timeout=60)
+                    if resp.status_code == 404:
+                        last_response = resp
+                        break  # next URL
+                    if resp.status_code in (429, 503):
+                        attempt += 1
+                        if attempt > max_retries:
+                            resp.raise_for_status()
+                        self._sleep_backoff(attempt, resp.headers.get("Retry-After"))
+                        continue
+                    resp.raise_for_status()
+                    return resp.json(), url
+                except requests.exceptions.HTTPError as e:
+                    code = getattr(e.response, "status_code", None)
+                    if code == 404:
+                        last_response = e.response
+                        break
+                    if code in (429, 503):
+                        attempt += 1
+                        if attempt > max_retries:
+                            last_error = e
+                            break
+                        self._sleep_backoff(attempt, (e.response.headers or {}).get("Retry-After"))
+                        continue
+                    last_error = e
+                    break
+                except requests.exceptions.RequestException as e:
+                    last_error = e
+                    break
         if last_error:
             raise last_error
         if last_response is not None:
@@ -145,26 +201,51 @@ class HeyGenClient:
         override = (Config.HEYGEN_CREATE_URL or "").strip()
         if override:
             override = override.strip()
+        # Prefer the endpoint used in the working notebook: v2/video/generate; do not include legacy route
         candidate_paths = [
+            "video/generate",     # preferred (matches the working notebook)
             "videos",             # v2 create video
             "videos/generate",    # alt REST style
-            "video/generate",     # REST style
-            "video.generate",     # legacy
         ]
 
-        payload = {
-            "video_inputs": [{
-                "character": {
-                    "type": "avatar",
-                    "avatar_id": avatar_id or "default"
-                },
-                "voice": {
-                    "type": "text",
-                    "input_text": text,
-                    "voice_id": voice_id or "default"
-                }
-            }]
+        # Build payload similar to the notebook, with optional advanced fields from Config
+        chosen_avatar = avatar_id or Config.HEYGEN_AVATAR_ID or "default"
+        chosen_voice = voice_id or Config.HEYGEN_VOICE_ID or "default"
+        character_obj: Dict = {
+            "type": "avatar",
+            "avatar_id": chosen_avatar
         }
+        if Config.HEYGEN_AVATAR_STYLE:
+            character_obj["avatar_style"] = Config.HEYGEN_AVATAR_STYLE
+        video_input: Dict = {
+            "character": character_obj,
+            "voice": {
+                "type": "text",
+                "input_text": text,
+                "voice_id": chosen_voice
+            }
+        }
+        if Config.HEYGEN_BACKGROUND_COLOR:
+            video_input["background"] = {
+                "type": "color",
+                "value": Config.HEYGEN_BACKGROUND_COLOR
+            }
+        payload: Dict = {
+            "video_inputs": [video_input]
+        }
+        # Optional top-level fields
+        if Config.HEYGEN_DIM_WIDTH and Config.HEYGEN_DIM_HEIGHT:
+            try:
+                payload["dimension"] = {
+                    "width": int(Config.HEYGEN_DIM_WIDTH),
+                    "height": int(Config.HEYGEN_DIM_HEIGHT)
+                }
+            except Exception:
+                pass
+        if Config.HEYGEN_ASPECT_RATIO:
+            payload["aspect_ratio"] = Config.HEYGEN_ASPECT_RATIO
+        if Config.HEYGEN_TEST:
+            payload["test"] = True
 
         try:
             if override:
@@ -195,10 +276,11 @@ class HeyGenClient:
             Status response from HeyGen API
         """
         override = (Config.HEYGEN_STATUS_URL or "").strip()
+        # Prefer legacy v1-style status that is known to work from the notebook, then v2 fallback
         candidate_paths = [
+            "video_status.get",   # legacy (often works reliably)
             f"videos/{video_id}", # v2 resource path
             "video/status",       # REST style
-            "video_status.get",   # legacy
         ]
         params = {"video_id": video_id}
         try:

@@ -26,7 +26,7 @@ class Config:
 
     # HeyGen Configuration
     HEYGEN_API_KEY = os.getenv('HEYGEN_API_KEY')
-    HEYGEN_BASE_URL = os.getenv('HEYGEN_BASE_URL', 'https://api.heygen.com/v1')
+    HEYGEN_BASE_URL = os.getenv('HEYGEN_BASE_URL', 'https://api.heygen.com/v2')
     # Optional endpoint overrides (can be full URLs or relative paths)
     HEYGEN_CREATE_URL = os.getenv('HEYGEN_CREATE_URL')  # e.g., https://api.heygen.com/v2/videos
     HEYGEN_STATUS_URL = os.getenv('HEYGEN_STATUS_URL')  # e.g., https://api.heygen.com/v2/videos/{video_id}
@@ -36,6 +36,33 @@ class Config:
     HEYGEN_TEMPLATE_ID = os.getenv('HEYGEN_TEMPLATE_ID')
     HEYGEN_TEMPLATE_VAR = os.getenv('HEYGEN_TEMPLATE_VAR')  # preferred text variable to fill (optional)
     HEYGEN_TEMPLATE_CAPTION = os.getenv('HEYGEN_TEMPLATE_CAPTION', 'false').lower() == 'true'
+    HEYGEN_DISABLE_TEMPLATE = os.getenv('HEYGEN_DISABLE_TEMPLATE', 'false').lower() == 'true'
+    # Optional defaults for non-template fallback
+    HEYGEN_AVATAR_ID = os.getenv('HEYGEN_AVATAR_ID')  # optional avatar for fallback
+    HEYGEN_VOICE_ID = os.getenv('HEYGEN_VOICE_ID')    # optional voice for fallback
+    # Optional advanced creation settings (align with your working notebook)
+    HEYGEN_TEST = os.getenv('HEYGEN_TEST', '').lower() == 'true'
+    HEYGEN_ASPECT_RATIO = os.getenv('HEYGEN_ASPECT_RATIO')  # e.g., "16:9"
+    HEYGEN_DIM_WIDTH = os.getenv('HEYGEN_DIM_WIDTH')  # e.g., "720" (string -> int later)
+    HEYGEN_DIM_HEIGHT = os.getenv('HEYGEN_DIM_HEIGHT')  # e.g., "480"
+    HEYGEN_BACKGROUND_COLOR = os.getenv('HEYGEN_BACKGROUND_COLOR')  # e.g., "#008000"
+    HEYGEN_AVATAR_STYLE = os.getenv('HEYGEN_AVATAR_STYLE')  # e.g., "normal"
+    # Force v2-only endpoints (do not try legacy v1)
+    HEYGEN_STRICT_V2 = os.getenv('HEYGEN_STRICT_V2', 'false').lower() == 'true'
+    # Status polling configuration
+    _attempts_raw = os.getenv('HEYGEN_STATUS_MAX_ATTEMPTS', '60')
+    HEYGEN_STATUS_MAX_ATTEMPTS = int(_attempts_raw) if _attempts_raw.isdigit() else 60
+    _interval_raw = os.getenv('HEYGEN_STATUS_INTERVAL_SEC', '5')
+    HEYGEN_STATUS_INTERVAL_SEC = int(_interval_raw) if _interval_raw.isdigit() else 5
+    # Which prompt section to use for HeyGen text: 'video' or 'audio'
+    HEYGEN_TEXT_SOURCE = os.getenv('HEYGEN_TEXT_SOURCE', 'video').strip().lower()
+    # Retries for HeyGen API (handle 429/503)
+    _rmax = os.getenv('HEYGEN_RETRY_MAX_ATTEMPTS', '3')
+    HEYGEN_RETRY_MAX_ATTEMPTS = int(_rmax) if _rmax.isdigit() else 3
+    _rbase = os.getenv('HEYGEN_RETRY_BASE_MS', '1000')
+    HEYGEN_RETRY_BASE_MS = int(_rbase) if _rbase.isdigit() else 1000
+    _rmaxd = os.getenv('HEYGEN_RETRY_MAX_MS', '8000')
+    HEYGEN_RETRY_MAX_MS = int(_rmaxd) if _rmaxd.isdigit() else 8000
 
     # ElevenLabs Configuration (TTS)
     ELEVENLABS_API_KEY = os.getenv('ELEVENLABS_API_KEY')
